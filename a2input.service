@@ -5,7 +5,7 @@ Wants=dev-ttyUSB0.device
 
 [Service]
 # Edit the path, port and user to match your Pi.
-ExecStart=/usr/bin/python3 /home/cgillies/apple2-pi-input/a2input_mouse.py /dev/ttyUSB0 9600
+ExecStart=/usr/bin/python3 /home/cgillies/apple2_serial_mouse/a2input_mouse2.py /dev/ttyUSB0 9600
 User=cgillies
 Restart=always
 RestartSec=2

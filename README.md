@@ -16,7 +16,8 @@ Turn an Apple IIe into a working keyboard and mouse for a Raspberry Pi. A small 
 |---|---|---|
 | `serialmouse2.s` | Apple IIe | Merlin 8 source. Reads keys and the mouse, sends them out the serial card |
 | `a2input_mouse2.py` | Raspberry Pi | Reads the serial port and creates a virtual keyboard and mouse with uinput |
-| `a2input.service` | Raspberry Pi | systemd unit that starts the script at boot |
+| `a2input.service` | Raspberry Pi | systemd unit that starts the script at boot (manual setup) |
+| `setup.sh` | Raspberry Pi | One-step setup: packages, permissions and the boot service |
 
 ## How it works
 
@@ -60,7 +61,7 @@ Turn an Apple IIe into a working keyboard and mouse for a Raspberry Pi. A small 
 
 The boot disk needs four files: `PRODOS`, `BASIC.SYSTEM`, `KEYMOUSE` and `STARTUP`.
 
-1. **Assemble** `serialmouse2.s` in Merlin 8 and save the object code as `KEYMOUSE` (it loads at `$6000`).
+1. **Assemble** `serialmouse2.s` in Merlin 8 and save the object code as `KEYMOUSE` (it loads at `$6000`). The STARTUP program below runs the file named `KEYMOUSE`; if you save it under another name, change STARTUP to match.
 2. **Format a new disk:** boot a ProDOS disk, run System Utilities (or FILER on older disks), choose Format a Disk and name it, e.g. `/KEYBOOT`.
 3. **Copy the system files:** with Copy Files, copy `PRODOS` and `BASIC.SYSTEM` from the ProDOS disk to the new disk.
 4. **Copy the program:** copy `KEYMOUSE` from the Merlin disk to the new disk. It keeps its load address. (System Utilities can also copy from a DOS 3.3 disk.)
@@ -81,32 +82,177 @@ How STARTUP works:
 
 ### Raspberry Pi
 
+The original Pi Model B has only two USB ports. You only need a keyboard for setup, so unplug the mouse and use that port for the serial adapter. Once `a2input` is running, the Apple becomes the Pi's keyboard and mouse. Alternatively, enable SSH (`sudo raspi-config` → Interface Options → SSH) and do the setup from another computer.
+
+**Quick setup (recommended)**
+
+`setup.sh` does steps 2–5 below in one go: installs the packages, frees the serial port, sets up uinput permissions and groups, and installs and starts the service with your path, username and port filled in. Run it as your normal user (it asks for your sudo password):
+
 ```
-sudo apt install python3-evdev python3-serial
-sudo modprobe uinput
+sudo apt install git
+cd ~
+git clone https://github.com/christopher-gillies/apple2_serial_mouse.git
+cd apple2_serial_mouse
+./setup.sh                  # uses /dev/ttyUSB0
+./setup.sh /dev/ttyUSB1     # or name a different port
+./setup.sh --uninstall      # remove the service and settings
+```
+
+If it says "Permission denied", run `bash setup.sh` instead. No reboot is needed. It's safe to run again.
+
+The manual steps below do the same thing, for reference or troubleshooting.
+
+**1. Download and install**
+
+```
+sudo apt install git python3-evdev python3-serial
+cd ~
+git clone https://github.com/christopher-gillies/apple2_serial_mouse.git
+cd apple2_serial_mouse
+```
+
+**2. Find the serial port**
+
+```
+ls /dev/ttyUSB*
+```
+
+Usually `/dev/ttyUSB0`. If yours differs, use that name everywhere below and in `a2input.service`.
+
+**3. Free the port and set permissions**
+
+```
 sudo systemctl disable --now serial-getty@ttyUSB0
+echo 'SUBSYSTEM=="misc", KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/99-uinput.rules
+echo uinput | sudo tee /etc/modules-load.d/uinput.conf
+sudo usermod -aG input,dialout $USER
+sudo reboot
+```
+
+- The first line stops the Linux login prompt from grabbing the port.
+- The udev rule lets the `input` group write to `/dev/uinput` (the virtual keyboard/mouse device). The `static_node` part is needed because `/dev/uinput` is created early at boot.
+- `modules-load.d` makes sure uinput loads at every boot.
+- `usermod` adds you to the `input` (uinput) and `dialout` (serial ports) groups.
+
+After rebooting, check:
+
+```
+ls -l /dev/uinput    # should show: root input
+groups               # should include: input dialout
+```
+
+**4. Test by hand**
+
+Boot the Apple from the KEYMOUSE disk, then on the Pi:
+
+```
+cd ~/apple2_serial_mouse
 python3 a2input_mouse2.py /dev/ttyUSB0 9600
 ```
 
-To run without `sudo`, give your user access to uinput and the serial port:
+Type on the Apple; the keys should appear on the Pi. Ctrl-C stops it.
+
+**5. Start automatically at boot**
+
+`a2input.service` runs the script at boot and restarts it if the serial adapter is unplugged. This fills in your home folder and username, then installs it:
 
 ```
-echo 'KERNEL=="uinput", GROUP="input", MODE="0660"' | sudo tee /etc/udev/rules.d/99-uinput.rules
-sudo usermod -aG input,dialout $USER
-# then reboot
-```
-
-### Start automatically at boot (Pi)
-
-`a2input.service` runs the script at boot and restarts it if the serial adapter is unplugged. Edit the path, port and user in it, then:
-
-```
+cd ~/apple2_serial_mouse
+sed -i "s#/home/cgillies/apple2_serial_mouse#$HOME/apple2_serial_mouse#; s#User=cgillies#User=$USER#" a2input.service
 sudo cp a2input.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now a2input
+systemctl status a2input
 ```
 
-Check it with `systemctl status a2input`.
+It should say **active (running)**.
+
+### Troubleshooting (Pi)
+
+**See the service's errors:**
+
+```
+journalctl -u a2input -n 30
+```
+
+The status can show "running" even while the script keeps crashing and restarting.
+
+**Check that bytes arrive from the Apple:**
+
+```
+sudo systemctl stop a2input
+stty -F /dev/ttyUSB0 9600 raw
+xxd -c1 /dev/ttyUSB0
+```
+
+Type on the Apple; "a" shows as `61`. Ctrl-C to stop, then `sudo systemctl start a2input`. If nothing appears: check KEYMOUSE is running (beep at boot), the port name, and that both ends are at 9600.
+
+**"/dev/uinput cannot be opened for writing":**
+
+`ls -l /dev/uinput` shows `root root`, so the udev rule didn't apply. Temporary fix until the next reboot:
+
+```
+sudo chgrp input /dev/uinput
+sudo chmod 660 /dev/uinput
+```
+
+Permanent fix: use the `static_node` udev rule from step 3 and reboot. If it still shows `root root`, run the service as root instead:
+
+```
+sudo sed -i '/^User=/d' /etc/systemd/system/a2input.service
+sudo systemctl daemon-reload
+sudo systemctl restart a2input
+```
+
+### Composite video on the Pi (Apple monitor)
+
+Tested on an original Raspberry Pi Model B (yellow RCA jack) with Raspberry Pi OS using the KMS driver (`dtoverlay=vc4-kms-v3d` in `config.txt`).
+
+**1. Enable composite.** Try `sudo raspi-config` → Display Options → Composite first. Otherwise, by hand:
+
+- In `/boot/firmware/config.txt`: `dtoverlay=vc4-kms-v3d,composite=1`
+- On a Pi 4 only, also add `enable_tvout=1` (this disables HDMI).
+
+**2. Fix the cut-off edges (overscan).** CRTs hide the outer edge of the picture, so add black margins. They go in the `video=` setting at the start of `/boot/firmware/cmdline.txt` (NTSC shown):
+
+```
+video=Composite-1:720x480@60ie,margin_left=40,margin_right=24,margin_top=16,margin_bottom=16
+```
+
+Reboot and adjust the numbers until all text is visible. Bigger = more border on that side.
+
+> **Warning:** `cmdline.txt` must be a **single line**, with settings separated by spaces. The Pi only reads the first line, so a blank line at the top, or `video=` on its own line, makes it silently ignore everything.
+
+Make a backup and strip any blank lines:
+
+```
+sudo cp /boot/firmware/cmdline.txt /boot/firmware/cmdline.txt.bak
+sudo sed -i '/^\s*$/d' /boot/firmware/cmdline.txt
+cat -A /boot/firmware/cmdline.txt    # should be exactly one line ending in $
+```
+
+Check what the Pi actually booted with:
+
+```
+cat /proc/cmdline    # your video= setting should appear here
+```
+
+If `/proc/cmdline` shows a different `video=` than yours, add `disable_fw_kms_setup=1` to `config.txt` so the firmware doesn't insert its own.
+
+Notes:
+- Run `mount | grep boot` to find the real boot folder: `/boot/firmware` on newer OS versions, `/boot` on older ones. Editing the wrong one silently does nothing.
+- The connector name must match: `ls /sys/class/drm/` should show `card?-Composite-1`.
+- Quick console workaround while adjusting: `stty cols 70`.
+
+**3. Readable text.** Choose a bigger console font for the CRT:
+
+```
+sudo dpkg-reconfigure console-setup
+```
+
+Pick Terminus, 8x16 or larger.
+
+**4. Desktop (optional).** Start it with `sudo systemctl start lightdm`, or set it to start at boot in `sudo raspi-config` → System Options → Boot / Auto Login. On the original Model B (single core, 512 MB), the desktop is very slow. The text console suits the Apple monitor better.
 
 ### Changing slots
 
