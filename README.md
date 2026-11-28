@@ -2,6 +2,8 @@
 
 Turn an Apple IIe into a working keyboard and mouse for a Raspberry Pi. A small 6502 program on the Apple reads the keyboard and an AppleMouse, and sends everything over a Super Serial Card. A Python script on the Pi turns those bytes into a virtual USB keyboard and mouse, so they work everywhere in Linux: the console, the desktop and in apps.
 
+![Apple IIe with its monitor showing the Raspberry Pi desktop, browsing Google in NetSurf, with the AppleMouse beside it](assets/apple2e_setup.jpg)
+
 ## Hardware
 
 - Apple IIe (64K), ProDOS with BASIC.SYSTEM
@@ -269,6 +271,10 @@ The mouse card (Apple 670-0030, schematic 050-0101-A) only counted Y while the b
 - **Clue:** touching a scope probe to the 74LS74's pin 3 made Y work. The probe's small capacitance was filtering the signal.
 - **Cause:** noise/ringing on the Y1 movement line (J1-6 → 74LS74 pin 3 and 68705 pin 15) created false movement pulses.
 - **Fix:** a **470 pF ceramic capacitor (marked 471)** from 74LS74 **pin 3 to pin 7** (ground). If needed, 680 pF or 1 nF also work. Don't go above about 1 nF.
+
+| Component side | Solder side |
+|---|---|
+| ![AppleMouse card component side, with the capacitor added on the 74LS74](assets/mouse_card_front.jpg) | ![AppleMouse card solder side](assets/mouse_card_back.jpg) |
 
 ## Debugging tips
 
