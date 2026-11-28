@@ -4,6 +4,8 @@ Turn an Apple IIe into a working keyboard and mouse for a Raspberry Pi. A small 
 
 ![Apple IIe with its monitor showing the Raspberry Pi desktop, browsing Google in NetSurf, with the AppleMouse beside it](assets/apple2e_setup.jpg)
 
+![Apple IIe typing print('hello apple 2e') into Python in Thonny on the Raspberry Pi](assets/apple2e_python.jpg)
+
 ## Hardware
 
 - Apple IIe (64K), ProDOS with BASIC.SYSTEM
