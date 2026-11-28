@@ -296,3 +296,7 @@ The mouse card (Apple 670-0030, schematic 050-0101-A) only counted Y while the b
 - Super Serial Card Installation and Operating Manual
 - AppleMouse II firmware: Apple II Technical Notes (Mouse series)
 - Apple II Mouse Board schematic 050-0101-A
+
+## License
+
+MIT. See [LICENSE](LICENSE). Use, copy, change and share it freely, including the code, the 6502 source and the photos.
