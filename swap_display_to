@@ -3,7 +3,11 @@
 # and an HDMI-to-composite converter (for an Apple II composite monitor).
 #
 # Usage:
-#   swap_display_to composite [mode] [port]   # e.g. swap_display_to composite 720x480
+#   swap_display_to composite [mode] [port] [--margins L,R,T,B]
+#                                             # e.g. swap_display_to composite 720x480
+#   swap_display_to margins L R T B           # change the border (left right top bottom)
+#   swap_display_to margins 0                 # no border
+#   swap_display_to margins default           # back to the defaults below
 #   swap_display_to hdmi                      # put everything back
 #   swap_display_to status                    # show the current setting
 #   ./swap_display_to --install               # add the command to /usr/local/bin
@@ -15,14 +19,19 @@
 # Set CONVERTER_NAME=... to match a different converter. The other HDMI port is
 # turned off, so the converter is the only (primary) screen.
 #
+# Margins: CRTs hide the edges of the picture, so the picture is shrunk to leave
+# a black border, in pixels: left right top bottom. Default 64 32 16 40. Bigger =
+# more border on that side. Running "composite" again keeps the current margins.
+#
 # What it changes:
-#   /boot/firmware/cmdline.txt   adds/removes video=<port>:<mode>@60D and
-#                                video=<other port>:d (sets the mode at boot,
-#                                forces the port on, turns the other port off)
+#   /boot/firmware/cmdline.txt   adds/removes video=<port>:<mode>@60D,margin_...
+#                                and video=<other port>:d (sets the mode and
+#                                border at boot, forces the port on, turns the
+#                                other port off)
 #   ~/.config/kanshi/config      the desktop's screen layout; the HDMI version is
 #                                saved to config.hdmi and restored on "hdmi"
 # Both files are backed up (*.bak-swap) before each change. The desktop switches
-# right away; reboot to switch the boot console too.
+# right away; reboot to switch the boot console too. Margins need a reboot.
 
 set -euo pipefail
 
@@ -34,13 +43,49 @@ KANSHI="$KANSHI_DIR/config"
 KANSHI_HDMI="$KANSHI_DIR/config.hdmi"
 TAG="# swap_display_to composite"
 CONVERTER_NAME="${CONVERTER_NAME:-MACROSILICON}"
+DEFAULT_MARGINS="64 32 16 40"   # left right top bottom
 LINK=/usr/local/bin/swap_display_to
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 current_video() {
     tr ' ' '\n' < "$CMDLINE" | grep '^video=HDMI-A-' | tr '\n' ' ' || true
+}
+
+# The composite setting in cmdline.txt (the one ending in @60D...), if any.
+composite_token() {
+    tr ' ' '\n' < "$CMDLINE" | grep -E '^video=HDMI-A-[12]:[0-9]+x[0-9]+@60D' | head -1 || true
+}
+
+# Print the margins in a video= setting as "L R T B" (0 for any not set),
+# or nothing if it has no margins at all.
+margins_of() {
+    local tok="$1" side v out=""
+    [[ "$tok" == *margin_* ]] || return 0
+    for side in left right top bottom; do
+        v="$(grep -oE "margin_$side=[0-9]+" <<<"$tok" | cut -d= -f2 || true)"
+        out="$out ${v:-0}"
+    done
+    echo "${out# }"
+}
+
+# Turn "L R T B", "L,R,T,B" or a single "N" (all sides) into "L R T B".
+parse_margins() {
+    local m; m="$(tr ',' ' ' <<<"$*" | xargs)"
+    [[ "$m" =~ ^[0-9]+$ ]] && m="$m $m $m $m"
+    if [[ ! "$m" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
+        echo "Bad margins '$*' (expected: left right top bottom, e.g. 48 48 16 40)" >&2
+        return 1
+    fi
+    echo "$m"
+}
+
+# "L R T B" -> ",margin_left=L,...". Zeros are written too, so a chosen
+# "no border" is kept rather than replaced by the defaults.
+margin_opts() {
+    local l r t b; read -r l r t b <<<"$1"
+    echo ",margin_left=$l,margin_right=$r,margin_top=$t,margin_bottom=$b"
 }
 
 # Print the HDMI port whose EDID names the converter, if one is plugged in.
@@ -84,6 +129,8 @@ status() {
     local v; v="$(current_video)"
     if [[ -n "$v" ]]; then
         echo "Display: composite (${v% })"
+        local tok; tok="$(composite_token)"
+        [[ -n "$tok" ]] && echo "Margins (left right top bottom): $(margins_of "$tok" | grep . || echo "none set")"
     else
         echo "Display: hdmi (no video= override in $CMDLINE)"
     fi
@@ -95,7 +142,20 @@ status() {
 }
 
 to_composite() {
-    local mode="${1:-640x480}" port="${2:-}" other
+    local margins="" args=() mode port other tok
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --margins)   margins="$(parse_margins "${2:-}")"; shift 2 ;;
+            --margins=*) margins="$(parse_margins "${1#*=}")"; shift ;;
+            *)           args+=("$1"); shift ;;
+        esac
+    done
+    mode="${args[0]:-640x480}" port="${args[1]:-}"
+    if [[ -z "$margins" ]]; then
+        tok="$(composite_token)"
+        margins="$(margins_of "$tok")"           # keep margins already set,
+        [[ -n "$margins" ]] || margins="$DEFAULT_MARGINS"   # else the defaults
+    fi
     if [[ -z "$port" ]]; then
         port="$(find_converter_port)"
         if [[ -n "$port" ]]; then
@@ -116,7 +176,8 @@ to_composite() {
     if [[ "$port" == HDMI-A-1 ]]; then other=HDMI-A-2; else other=HDMI-A-1; fi
 
     echo "==> Boot: $port forced to ${mode}@60, $other off"
-    set_cmdline_video "video=$port:${mode}@60D" "video=$other:d"
+    echo "    margins (left right top bottom): $margins"
+    set_cmdline_video "video=$port:${mode}@60D$(margin_opts "$margins")" "video=$other:d"
 
     echo "==> Desktop: single ${mode} screen on $port, $other off"
     mkdir -p "$KANSHI_DIR"
@@ -141,6 +202,34 @@ EOF
     echo
     echo "Set for composite on $port."
     ask_reboot
+}
+
+set_margins() {
+    local tok others margins
+    tok="$(composite_token)"
+    if [[ -z "$tok" ]]; then
+        echo "Not set for composite. Run: swap_display_to composite"; exit 1
+    fi
+    if [[ $# -eq 0 ]]; then
+        echo "Margins (left right top bottom): $(margins_of "$tok" | grep . || echo "none set")"
+        echo "Change with: swap_display_to margins L R T B"
+        return
+    fi
+    if [[ "$1" == default ]]; then
+        margins="$DEFAULT_MARGINS"
+    else
+        margins="$(parse_margins "$@")"
+    fi
+    others="$(tr ' ' '\n' < "$CMDLINE" | grep '^video=HDMI-A-' | grep -vxF "$tok" | tr '\n' ' ')"
+    tok="${tok%%,*}$(margin_opts "$margins")"
+    echo "==> Boot: margins (left right top bottom) $margins"
+    # shellcheck disable=SC2086
+    set_cmdline_video "$tok" $others
+    echo
+    echo "Margins take effect after a reboot."
+    read -r -p "Reboot now? [y/N] " ans
+    [[ "$ans" =~ ^[Yy] ]] && sudo reboot
+    echo "OK. Reboot when ready:  sudo reboot"
 }
 
 to_hdmi() {
@@ -182,6 +271,7 @@ fi
 
 case "${1:-}" in
     composite) shift; to_composite "$@" ;;
+    margins)   shift; set_margins "$@" ;;
     hdmi)      to_hdmi ;;
     status)    status ;;
     --install)   install_cmd ;;

@@ -276,6 +276,7 @@ swap_display_to --uninstall      # removes it
 swap_display_to composite                    # 640x480 @ 60 Hz on the converter's port
 swap_display_to composite 720x480            # a different resolution
 swap_display_to composite 640x480 HDMI-A-2   # name the port yourself
+swap_display_to margins 64 32 16 40          # border: left right top bottom
 swap_display_to hdmi                         # back to normal monitors
 swap_display_to status                       # show the current setting
 ```
@@ -288,10 +289,20 @@ If the converter doesn't show a picture at 640x480, try `720x480`.
 
 **What it changes.** Two files, with a `.bak-swap` copy of each saved before every change:
 
-- `/boot/firmware/cmdline.txt`: `composite` adds `video=HDMI-A-2:640x480@60D video=HDMI-A-1:d` (for a converter on HDMI-A-2) and `hdmi` removes it. The `D` forces the converter's port on, in case the converter doesn't report itself to the Pi; the `d` turns the other port off.
+- `/boot/firmware/cmdline.txt`: `composite` adds `video=HDMI-A-2:640x480@60D,margin_left=64,... video=HDMI-A-1:d` (for a converter on HDMI-A-2) and `hdmi` removes it. The `D` forces the converter's port on, in case the converter doesn't report itself to the Pi; the `d` turns the other port off.
 - `~/.config/kanshi/config`: the desktop's screen layout, which would otherwise override the boot setting. Your HDMI layout is saved as `config.hdmi` and put back by `swap_display_to hdmi`. The script tells the layout tool (kanshi) to re-read it right away.
 
-**Cut-off edges.** If text is cut off at the edges of the Apple monitor, add overscan margins to the `video=` setting in `cmdline.txt`, as in step 2 of the composite section above, for example `video=HDMI-A-1:640x480@60D,margin_left=32,margin_right=32,margin_top=16,margin_bottom=16`. Running `swap_display_to` again replaces this setting, so add the margins after switching.
+**Cut-off edges (margins).** CRTs hide the edges of the picture, so the script shrinks the picture to leave a black border. The default is 64 pixels left, 32 right, 16 top and 40 bottom. To adjust it:
+
+```
+swap_display_to margins                  # show the current margins
+swap_display_to margins 60 60 20 50      # left right top bottom, in pixels
+swap_display_to margins 32               # same on all four sides
+swap_display_to margins 0                # no border
+swap_display_to margins default          # back to the defaults
+```
+
+Bigger numbers mean more border on that side. Margins take effect after a reboot, and the script offers to reboot. Running `swap_display_to composite` again keeps your margins. You can also set them while switching: `swap_display_to composite --margins 60,60,20,50`.
 
 ### Changing slots
 
