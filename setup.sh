@@ -33,6 +33,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     say "Removing the $SERVICE service and uinput settings"
     sudo systemctl disable --now "$SERVICE" 2>/dev/null || true
     sudo rm -f "$UNIT_FILE" "$UDEV_RULE" "$MODULES_CONF"
+    [[ -L /usr/local/bin/swap_display_to ]] && sudo rm -f /usr/local/bin/swap_display_to
     sudo systemctl daemon-reload
     echo "Done. (Group memberships and the serial login prompt were left as they are.)"
     exit 0
@@ -103,6 +104,11 @@ sudo systemctl daemon-reload
 sudo systemctl enable "$SERVICE"
 sudo systemctl restart "$SERVICE"
 
+# ---------- 6. display switcher ----------
+say "Installing the swap_display_to command"
+chmod +x "$REPO_DIR/swap_display_to"
+sudo ln -sf "$REPO_DIR/swap_display_to" /usr/local/bin/swap_display_to
+
 # ---------- done ----------
 sleep 2
 say "Status"
@@ -119,5 +125,7 @@ Boot the Apple from the KEYMOUSE disk and start typing.
 Useful commands:
   journalctl -u $SERVICE -n 30     # recent log / errors
   sudo systemctl restart $SERVICE  # restart after changes
+  swap_display_to composite        # switch video to an HDMI-to-composite converter
+  swap_display_to hdmi             # switch back to HDMI monitors
   ./setup.sh --uninstall           # remove everything
 EOF

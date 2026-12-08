@@ -22,6 +22,7 @@ Turn an Apple IIe into a working keyboard and mouse for a Raspberry Pi. A small 
 | `a2input_mouse2.py` | Raspberry Pi | Reads the serial port and creates a virtual keyboard and mouse with uinput |
 | `a2input.service` | Raspberry Pi | systemd unit that starts the script at boot (manual setup) |
 | `setup.sh` | Raspberry Pi | One-step setup: packages, permissions and the boot service |
+| `swap_display_to` | Raspberry Pi | Switch video between HDMI monitors and an HDMI-to-composite converter |
 
 ## How it works
 
@@ -90,7 +91,7 @@ The original Pi Model B has only two USB ports. You only need a keyboard for set
 
 **Quick setup (recommended)**
 
-`setup.sh` does steps 2–5 below in one go: installs the packages, frees the serial port, sets up uinput permissions and groups, and installs and starts the service with your path, username and port filled in. Run it as your normal user (it asks for your sudo password):
+`setup.sh` does steps 2–5 below in one go: installs the packages, frees the serial port, sets up uinput permissions and groups, and installs and starts the service with your path, username and port filled in. It also installs the [`swap_display_to`](#switching-between-hdmi-and-composite-swap_display_to) command for switching video to an HDMI-to-composite converter. Run it as your normal user (it asks for your sudo password):
 
 ```
 sudo apt install git
@@ -257,6 +258,40 @@ sudo dpkg-reconfigure console-setup
 Pick Terminus, 8x16 or larger.
 
 **4. Desktop (optional).** Start it with `sudo systemctl start lightdm`, or set it to start at boot in `sudo raspi-config` → System Options → Boot / Auto Login. On the original Model B (single core, 512 MB), the desktop is very slow. The text console suits the Apple monitor better.
+
+### Switching between HDMI and composite (`swap_display_to`)
+
+For a Pi 5 (or any Pi on Raspberry Pi OS Bookworm) with a cheap HDMI-to-composite converter feeding the Apple monitor. `swap_display_to` switches the Pi between your normal HDMI monitor(s) and the converter with one command.
+
+**Install.** `./setup.sh` installs it for you. To install it on its own, from the repo folder:
+
+```
+./swap_display_to --install      # adds /usr/local/bin/swap_display_to (asks for your sudo password)
+swap_display_to --uninstall      # removes it
+```
+
+**Use.**
+
+```
+swap_display_to composite                    # 640x480 @ 60 Hz on the converter's port
+swap_display_to composite 720x480            # a different resolution
+swap_display_to composite 640x480 HDMI-A-2   # name the port yourself
+swap_display_to hdmi                         # back to normal monitors
+swap_display_to status                       # show the current setting
+```
+
+The script finds the converter's port by its name: most of these converters use a MacroSilicon chip and report `MACROSILICON`. For a different converter, set `CONVERTER_NAME` (for example `CONVERTER_NAME=XYZ swap_display_to composite`) or name the port. If it finds nothing, it uses HDMI-A-1, the micro-HDMI port next to the USB-C power socket. The other HDMI port is turned off, so the converter is the only screen. You can leave a monitor plugged into the other port.
+
+The desktop switches right away. Reboot to switch the text console and boot screen too; the script offers to do that.
+
+If the converter doesn't show a picture at 640x480, try `720x480`.
+
+**What it changes.** Two files, with a `.bak-swap` copy of each saved before every change:
+
+- `/boot/firmware/cmdline.txt`: `composite` adds `video=HDMI-A-2:640x480@60D video=HDMI-A-1:d` (for a converter on HDMI-A-2) and `hdmi` removes it. The `D` forces the converter's port on, in case the converter doesn't report itself to the Pi; the `d` turns the other port off.
+- `~/.config/kanshi/config`: the desktop's screen layout, which would otherwise override the boot setting. Your HDMI layout is saved as `config.hdmi` and put back by `swap_display_to hdmi`. The script tells the layout tool (kanshi) to re-read it right away.
+
+**Cut-off edges.** If text is cut off at the edges of the Apple monitor, add overscan margins to the `video=` setting in `cmdline.txt`, as in step 2 of the composite section above, for example `video=HDMI-A-1:640x480@60D,margin_left=32,margin_right=32,margin_top=16,margin_bottom=16`. Running `swap_display_to` again replaces this setting, so add the margins after switching.
 
 ### Changing slots
 

@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# swap_display_to - switch the Pi's video output between normal HDMI monitors
+# and an HDMI-to-composite converter (for an Apple II composite monitor).
+#
+# Usage:
+#   swap_display_to composite [mode] [port]   # e.g. swap_display_to composite 720x480
+#   swap_display_to hdmi                      # put everything back
+#   swap_display_to status                    # show the current setting
+#   ./swap_display_to --install               # add the command to /usr/local/bin
+#   swap_display_to --uninstall               # remove the command
+#
+# Defaults: mode 640x480 at 60 Hz (NTSC). The port is found by looking for the
+# converter's name (MACROSILICON, the usual converter chip) in each port's EDID;
+# if it isn't found, HDMI-A-1 (the micro-HDMI next to the USB-C power socket).
+# Set CONVERTER_NAME=... to match a different converter. The other HDMI port is
+# turned off, so the converter is the only (primary) screen.
+#
+# What it changes:
+#   /boot/firmware/cmdline.txt   adds/removes video=<port>:<mode>@60D and
+#                                video=<other port>:d (sets the mode at boot,
+#                                forces the port on, turns the other port off)
+#   ~/.config/kanshi/config      the desktop's screen layout; the HDMI version is
+#                                saved to config.hdmi and restored on "hdmi"
+# Both files are backed up (*.bak-swap) before each change. The desktop switches
+# right away; reboot to switch the boot console too.
+
+set -euo pipefail
+
+CMDLINE=/boot/firmware/cmdline.txt
+RUN_USER="${SUDO_USER:-$USER}"
+USER_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6)"
+KANSHI_DIR="$USER_HOME/.config/kanshi"
+KANSHI="$KANSHI_DIR/config"
+KANSHI_HDMI="$KANSHI_DIR/config.hdmi"
+TAG="# swap_display_to composite"
+CONVERTER_NAME="${CONVERTER_NAME:-MACROSILICON}"
+LINK=/usr/local/bin/swap_display_to
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+
+usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+current_video() {
+    tr ' ' '\n' < "$CMDLINE" | grep '^video=HDMI-A-' | tr '\n' ' ' || true
+}
+
+# Print the HDMI port whose EDID names the converter, if one is plugged in.
+find_converter_port() {
+    local f
+    for f in /sys/class/drm/card*-HDMI-A-[12]/edid; do
+        if grep -aqF "$CONVERTER_NAME" "$f" 2>/dev/null; then
+            basename "$(dirname "$f")" | sed 's/^card[0-9]*-//'
+            return
+        fi
+    done
+}
+
+# Make the running desktop re-read its screen layout.
+reload_desktop() {
+    if pkill -HUP -u "$RUN_USER" -x kanshi 2>/dev/null; then
+        echo "==> Desktop layout reloaded"
+    fi
+}
+
+# Rewrite cmdline.txt with any video=HDMI-A-* removed and the arguments added.
+# The file must stay a single line.
+set_cmdline_video() {
+    local new
+    new="$(tr ' ' '\n' < "$CMDLINE" | sed '/^$/d' | grep -v '^video=HDMI-A-' | tr '\n' ' ')"
+    new="${new% }"
+    [[ $# -gt 0 ]] && new="$new $*"
+    sudo cp -p "$CMDLINE" "$CMDLINE.bak-swap"
+    printf '%s\n' "$new" | sudo tee "$CMDLINE" >/dev/null
+}
+
+ask_reboot() {
+    echo
+    echo "Shut down, move the cable, and power back on — or reboot now."
+    read -r -p "Reboot now? [y/N] " ans
+    [[ "$ans" =~ ^[Yy] ]] && sudo reboot
+    echo "OK. Reboot when ready:  sudo reboot"
+}
+
+status() {
+    local v; v="$(current_video)"
+    if [[ -n "$v" ]]; then
+        echo "Display: composite (${v% })"
+    else
+        echo "Display: hdmi (no video= override in $CMDLINE)"
+    fi
+    if [[ -f "$KANSHI" ]] && grep -qF "$TAG" "$KANSHI"; then
+        echo "Desktop layout: composite profile"
+    else
+        echo "Desktop layout: hdmi (normal)"
+    fi
+}
+
+to_composite() {
+    local mode="${1:-640x480}" port="${2:-}" other
+    if [[ -z "$port" ]]; then
+        port="$(find_converter_port)"
+        if [[ -n "$port" ]]; then
+            echo "Found the converter ($CONVERTER_NAME) on $port"
+        else
+            port=HDMI-A-1
+            echo "Converter not detected; using $port (name a port to change it)"
+        fi
+    fi
+    mode="${mode%@*}"   # we always use 60 Hz
+    if [[ ! "$mode" =~ ^[0-9]+x[0-9]+$ ]]; then
+        echo "Bad mode '$mode' (expected something like 640x480 or 720x480)"; exit 1
+    fi
+    if [[ ! "$port" =~ ^HDMI-A-[12]$ ]]; then
+        echo "Bad port '$port' (expected HDMI-A-1 or HDMI-A-2)"; exit 1
+    fi
+
+    if [[ "$port" == HDMI-A-1 ]]; then other=HDMI-A-2; else other=HDMI-A-1; fi
+
+    echo "==> Boot: $port forced to ${mode}@60, $other off"
+    set_cmdline_video "video=$port:${mode}@60D" "video=$other:d"
+
+    echo "==> Desktop: single ${mode} screen on $port, $other off"
+    mkdir -p "$KANSHI_DIR"
+    if [[ -f "$KANSHI" ]] && ! grep -qF "$TAG" "$KANSHI"; then
+        cp -p "$KANSHI" "$KANSHI_HDMI"          # remember the HDMI layout
+        cp -p "$KANSHI" "$KANSHI.bak-swap"
+    fi
+    cat > "$KANSHI" <<EOF
+$TAG ($port $mode). Run "swap_display_to hdmi" to restore.
+profile composite-with-monitor {
+	output $port enable mode $mode position 0,0 scale 1.000000 transform normal
+	output $other disable
+}
+profile composite {
+	output $port enable mode $mode position 0,0 scale 1.000000 transform normal
+}
+EOF
+    chown "$RUN_USER": "$KANSHI" 2>/dev/null || true
+
+    echo
+    reload_desktop
+    echo
+    echo "Set for composite on $port."
+    ask_reboot
+}
+
+to_hdmi() {
+    echo "==> Boot: removing the video= override"
+    set_cmdline_video
+
+    echo "==> Desktop: restoring the HDMI screen layout"
+    if [[ -f "$KANSHI_HDMI" ]]; then
+        [[ -f "$KANSHI" ]] && cp -p "$KANSHI" "$KANSHI.bak-swap"
+        mv "$KANSHI_HDMI" "$KANSHI"
+    elif [[ -f "$KANSHI" ]] && grep -qF "$TAG" "$KANSHI"; then
+        # No saved layout: drop ours and let the desktop pick monitor defaults.
+        mv "$KANSHI" "$KANSHI.bak-swap"
+    fi
+
+    reload_desktop
+    echo
+    echo "Set for HDMI. Plug your monitor(s) back in."
+    ask_reboot
+}
+
+install_cmd() {
+    sudo ln -sf "$SELF" "$LINK"
+    echo "Installed: $LINK -> $SELF"
+    echo "Run: swap_display_to status"
+}
+
+uninstall_cmd() {
+    if [[ -L "$LINK" ]]; then
+        sudo rm -f "$LINK"; echo "Removed $LINK"
+    else
+        echo "$LINK is not installed"
+    fi
+}
+
+if [[ "$(id -u)" == 0 && -z "${SUDO_USER:-}" ]]; then
+    echo "Run this as your normal user; it calls sudo itself."; exit 1
+fi
+
+case "${1:-}" in
+    composite) shift; to_composite "$@" ;;
+    hdmi)      to_hdmi ;;
+    status)    status ;;
+    --install)   install_cmd ;;
+    --uninstall) uninstall_cmd ;;
+    -h|--help) usage ;;
+    *)         usage 1 ;;
+esac
